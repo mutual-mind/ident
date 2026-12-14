@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.1.2
+
+- preselect the first permitted identity in graphical key choosers;
+- accept an identity by double-click, Enter, or the OK button in list-based choosers;
+- prefer a compact native list chooser on Linux, with KDE and Tk fallbacks.
+
 ## 2.1.1
 
 - display the generated authentication response in a selected native text field;

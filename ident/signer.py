@@ -21,6 +21,10 @@ APP_NAME = "Ident SSH Signer"
 URI_SCHEMES = ("ident-ssh", "org.mutualmind.ssh-sign")
 
 
+def _zenity() -> str | None:
+    return shutil.which("zenity") if sys.platform.startswith("linux") else None
+
+
 def _kdialog() -> str | None:
     return shutil.which("kdialog") if sys.platform.startswith("linux") else None
 
@@ -99,12 +103,48 @@ def choose_identity(identities: list[Identity], challenge: Challenge) -> Identit
     if len(allowed) == 1:
         return allowed[0]
 
+    # Gtk's list view has the interaction expected for a compact chooser:
+    # the first row starts selected, Enter/OK accepts it, and double-clicking
+    # activates the row. This is available on many Linux desktops even when
+    # the Python runtime has no X11-capable Tk.
+    zenity = _zenity()
+    if zenity:
+        args = [
+            zenity,
+            "--list",
+            "--title",
+            APP_NAME,
+            "--text",
+            f"Choose an identity for {challenge.origin}\nDouble-click an identity, press Enter, or choose OK.",
+            "--column",
+            "id",
+            "--column",
+            "identity",
+            "--hide-column",
+            "1",
+            "--print-column",
+            "1",
+            "--width",
+            "820",
+            "--height",
+            "360",
+        ]
+        for identity in allowed:
+            args.extend((identity.id, identity_display(identity)))
+        result = subprocess.run(args, check=False, capture_output=True, text=True)
+        if result.returncode != 0:
+            raise SignerError("identity selection was canceled")
+        selected = result.stdout.strip()
+        return next(identity for identity in allowed if identity.id == selected)
+
     kdialog = _kdialog()
     if kdialog:
         args = [
             kdialog,
             "--title",
             APP_NAME,
+            "--default",
+            allowed[0].id,
             "--menu",
             f"Choose an identity for {challenge.origin}",
         ]
@@ -124,23 +164,41 @@ def choose_identity(identities: list[Identity], challenge: Challenge) -> Identit
         selected: list[Identity] = []
         window = tk.Toplevel(root)
         window.title(APP_NAME)
-        window.resizable(False, False)
+        window.minsize(720, 280)
         ttk.Label(
             window,
-            text=f"Choose an identity for\n{challenge.origin}",
+            text=(
+                f"Choose an identity for\n{challenge.origin}\n\n"
+                "Double-click an identity, press Enter, or choose OK."
+            ),
             justify="left",
             padding=12,
         ).pack(fill="x")
+        identity_list = tk.Listbox(window, exportselection=False, activestyle="dotbox")
         for identity in allowed:
-            text = f"{identity.label}\n{identity_fingerprint(identity)}\n{identity.source}"
-            ttk.Button(
-                window,
-                text=text,
-                command=lambda item=identity: (selected.append(item), window.destroy()),
-            ).pack(fill="x", padx=12, pady=4)
-        ttk.Button(window, text="Cancel", command=window.destroy).pack(padx=12, pady=12)
+            identity_list.insert(tk.END, identity_display(identity))
+        identity_list.selection_set(0)
+        identity_list.activate(0)
+        identity_list.pack(fill="both", expand=True, padx=12, pady=(0, 8))
+
+        def accept(_event=None):
+            current = identity_list.curselection()
+            if not current:
+                return "break"
+            selected.append(allowed[int(current[0])])
+            window.destroy()
+            return "break"
+
+        buttons = ttk.Frame(window, padding=(12, 0, 12, 12))
+        buttons.pack(fill="x")
+        ttk.Button(buttons, text="Cancel", command=window.destroy).pack(side="right")
+        ttk.Button(buttons, text="OK", command=accept).pack(side="right", padx=(0, 8))
+        identity_list.bind("<Double-1>", accept)
+        identity_list.bind("<Return>", accept)
+        window.bind("<Escape>", lambda _event: window.destroy())
         window.protocol("WM_DELETE_WINDOW", window.destroy)
         window.grab_set()
+        identity_list.focus_set()
         root.wait_window(window)
         root.destroy()
         if selected:
