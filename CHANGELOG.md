@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.1.0
+
+- discover usable SSH keypairs represented under `~/.ssh`;
+- let the signer choose among configured and discovered identities locally;
+- support signing without a pre-existing Ident configuration file;
+- keep every discovered key and filename private to the local broker.
+
 ## 2.0.1
 
 - use native `kdialog` approval and notification on KDE/Wayland systems;

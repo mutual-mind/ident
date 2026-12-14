@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import warnings
 
+from .discovery import DiscoveredKey, discover_ssh_keypairs
 from .protocol import (
     Challenge,
     ProtocolError,
@@ -14,7 +15,7 @@ from .protocol import (
 )
 from .sshsig import SSHSIGError, create_proof, fingerprint_for, verify_proof
 
-__version__ = "2.0.1"
+__version__ = "2.1.0"
 
 
 def verify(challenge_response: str) -> dict:
@@ -35,10 +36,12 @@ def sign(_challenge_message: str):
 
 __all__ = [
     "Challenge",
+    "DiscoveredKey",
     "ProtocolError",
     "SSHSIGError",
     "canonical_origin",
     "create_proof",
+    "discover_ssh_keypairs",
     "fingerprint_for",
     "issue_challenge",
     "parse_bundle",

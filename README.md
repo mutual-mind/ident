@@ -147,12 +147,23 @@ Install the `ident-ssh:` URI handler on Linux or Windows:
 ident-ssh-signer --install-handler
 ```
 
-Then a website link opens the local signer. The signer permits a key only when
-its configuration explicitly matches all three coordinates:
+For many existing SSH users, this is sufficient: the signer will discover
+keypairs under `~/.ssh` and ask which one to use. Explicit configuration is
+still useful for pinning a friendly label and restricting a key to one
+origin/namespace/action.
+
+Then a website link opens the local signer. The signer permits a configured key only when its policy explicitly matches all three coordinates:
 
 ```text
 origin × SSHSIG namespace × action
 ```
+
+It also discovers usable keypairs represented by `*.pub` files under
+`~/.ssh`. Discovery happens entirely on the local machine: filenames,
+comments, and the set of available keys are never sent to the website. When
+more than one configured or discovered identity is usable, the signer asks
+which one to use and displays each SHA-256 fingerprint. A discovered key is
+used for that one approval; it is not silently remembered as an origin binding.
 
 It shows the origin, action, namespace, label, and SHA-256 fingerprint before
 signing. The resulting proof is placed on the clipboard. Clipboard failure

@@ -13,6 +13,7 @@ from pathlib import Path
 
 from .clipboard import ClipboardError, copy as copy_to_clipboard
 from .config import Identity, default_config_path, load_config, save_identity
+from .discovery import default_ssh_dir, discover_ssh_keypairs
 from .protocol import Challenge, ProtocolError, parse_signing_uri
 from .sshsig import SSHSIGError, create_proof, fingerprint_for
 
@@ -26,6 +27,56 @@ def _kdialog() -> str | None:
 
 class SignerError(RuntimeError):
     pass
+
+
+def identity_fingerprint(identity: Identity) -> str:
+    return identity.fingerprint or fingerprint_for(identity.key)
+
+
+def identity_display(identity: Identity) -> str:
+    return f"{identity.label} — {identity_fingerprint(identity)} [{identity.source}]"
+
+
+def available_identities(
+    challenge: Challenge,
+    *,
+    config_path: Path | None,
+    ssh_dir: Path | None,
+    include_discovered: bool,
+) -> list[Identity]:
+    configured = [
+        identity
+        for identity in load_config(config_path, missing_ok=True)
+        if identity.permits(challenge)
+    ]
+    result = list(configured)
+    seen_paths = {identity.key.expanduser().resolve() for identity in configured}
+    seen_fingerprints: set[str] = set()
+    for identity in configured:
+        try:
+            seen_fingerprints.add(identity_fingerprint(identity))
+        except SSHSIGError:
+            continue
+
+    if include_discovered:
+        for candidate in discover_ssh_keypairs(ssh_dir):
+            if candidate.key in seen_paths or candidate.fingerprint in seen_fingerprints:
+                continue
+            result.append(
+                Identity(
+                    id=f"discovered:{candidate.fingerprint}",
+                    label=candidate.label,
+                    key=candidate.key,
+                    origins=(challenge.origin,),
+                    namespaces=(challenge.namespace,),
+                    actions=(challenge.action,),
+                    source=f"discovered: {candidate.source}",
+                    fingerprint=candidate.fingerprint,
+                )
+            )
+            seen_paths.add(candidate.key)
+            seen_fingerprints.add(candidate.fingerprint)
+    return result
 
 
 def _tk_root():
@@ -42,7 +93,7 @@ def choose_identity(identities: list[Identity], challenge: Challenge) -> Identit
     allowed = [identity for identity in identities if identity.permits(challenge)]
     if not allowed:
         raise SignerError(
-            f"no configured SSH identity permits {challenge.action} at {challenge.origin} "
+            f"no usable SSH identity permits {challenge.action} at {challenge.origin} "
             f"under namespace {challenge.namespace}"
         )
     if len(allowed) == 1:
@@ -58,7 +109,7 @@ def choose_identity(identities: list[Identity], challenge: Challenge) -> Identit
             f"Choose an identity for {challenge.origin}",
         ]
         for identity in allowed:
-            args.extend((identity.id, f"{identity.label} — {fingerprint_for(identity.key)}"))
+            args.extend((identity.id, identity_display(identity)))
         result = subprocess.run(args, check=False, capture_output=True, text=True)
         if result.returncode != 0:
             raise SignerError("identity selection was canceled")
@@ -81,7 +132,7 @@ def choose_identity(identities: list[Identity], challenge: Challenge) -> Identit
             padding=12,
         ).pack(fill="x")
         for identity in allowed:
-            text = f"{identity.label}\n{fingerprint_for(identity.key)}"
+            text = f"{identity.label}\n{identity_fingerprint(identity)}\n{identity.source}"
             ttk.Button(
                 window,
                 text=text,
@@ -100,7 +151,7 @@ def choose_identity(identities: list[Identity], challenge: Challenge) -> Identit
         raise SignerError("several identities match; pass --identity")
     for index, identity in enumerate(allowed, 1):
         print(
-            f"{index}. {identity.label} — {fingerprint_for(identity.key)}",
+            f"{index}. {identity_display(identity)}",
             file=sys.stderr,
         )
     try:
@@ -116,7 +167,8 @@ def confirm(challenge: Challenge, identity: Identity) -> None:
         f"Action: {challenge.action}\n"
         f"Namespace: {challenge.namespace}\n"
         f"Identity: {identity.label}\n"
-        f"Fingerprint: {fingerprint_for(identity.key)}\n\n"
+        f"Fingerprint: {identity_fingerprint(identity)}\n"
+        f"Key source: {identity.source}\n\n"
         "Only approve if you initiated this request."
     )
     kdialog = _kdialog()
@@ -172,14 +224,21 @@ def sign_uri(
     *,
     config_path: Path | None = None,
     identity_id: str | None = None,
+    ssh_dir: Path | None = None,
+    include_discovered: bool = True,
     require_confirmation: bool = True,
 ) -> tuple[dict[str, str], Identity, Challenge]:
     challenge = parse_signing_uri(uri, accepted_namespaces=None)
-    identities = load_config(config_path)
+    identities = available_identities(
+        challenge,
+        config_path=config_path,
+        ssh_dir=ssh_dir,
+        include_discovered=include_discovered,
+    )
     if identity_id:
         identities = [i for i in identities if i.id == identity_id]
         if not identities:
-            raise SignerError(f"unknown configured identity: {identity_id}")
+            raise SignerError(f"unknown or disallowed identity: {identity_id}")
     identity = choose_identity(identities, challenge)
     if require_confirmation:
         confirm(challenge, identity)
@@ -243,7 +302,13 @@ def _main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("uri", nargs="?", help="ident-ssh:/v1 URI from a website")
     parser.add_argument("--config", type=Path, default=default_config_path())
-    parser.add_argument("--identity", help="select one configured identity")
+    parser.add_argument("--identity", help="select one configured or discovered identity")
+    parser.add_argument("--ssh-dir", type=Path, default=default_ssh_dir())
+    parser.add_argument(
+        "--no-discover",
+        action="store_true",
+        help="do not discover usable keypairs under ~/.ssh",
+    )
     parser.add_argument("--no-confirm", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--print", dest="print_proof", action="store_true")
     parser.add_argument("--install-handler", action="store_true")
@@ -277,19 +342,35 @@ def _main(argv: list[str] | None = None) -> int:
         print(f"configured {identity_id} in {path}")
         return 0
     if args.list:
-        for identity in load_config(args.config):
+        for identity in load_config(args.config, missing_ok=True):
             print(
                 "\t".join(
                     (
                         identity.id,
                         identity.label,
-                        fingerprint_for(identity.key),
+                        identity_fingerprint(identity),
+                        identity.source,
                         ",".join(identity.origins),
                         ",".join(identity.namespaces),
                         ",".join(identity.actions),
                     )
                 )
             )
+        if not args.no_discover:
+            for candidate in discover_ssh_keypairs(args.ssh_dir):
+                print(
+                    "\t".join(
+                        (
+                            f"discovered:{candidate.fingerprint}",
+                            candidate.label,
+                            candidate.fingerprint,
+                            candidate.source,
+                            "*",
+                            "*",
+                            "authenticate",
+                        )
+                    )
+                )
         return 0
     if not args.uri:
         parser.error("a signing URI is required")
@@ -298,6 +379,8 @@ def _main(argv: list[str] | None = None) -> int:
         args.uri,
         config_path=args.config,
         identity_id=args.identity,
+        ssh_dir=args.ssh_dir,
+        include_discovered=not args.no_discover,
         require_confirmation=not args.no_confirm,
     )
     encoded = json.dumps(proof, ensure_ascii=False, indent=2)

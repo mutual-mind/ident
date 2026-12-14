@@ -37,3 +37,7 @@ def test_invalid_config_is_rejected(tmp_path: Path) -> None:
     config.write_text('{"schema_version":"wrong","identities":[]}')
     with pytest.raises(ProtocolError):
         load_config(config)
+
+
+def test_missing_config_can_be_treated_as_empty(tmp_path: Path) -> None:
+    assert load_config(tmp_path / "missing.json", missing_ok=True) == []
