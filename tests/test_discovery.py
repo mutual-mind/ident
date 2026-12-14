@@ -104,3 +104,34 @@ def test_configured_identity_is_not_duplicated_by_discovery(
         include_discovered=True,
     )
     assert [identity.id for identity in identities] == ["alice"]
+
+
+def test_list_style_deduplication_uses_configured_path_and_fingerprint(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from ident.config import save_identity
+    from ident.signer import identity_fingerprint
+
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    key = make_key(ssh, "id_ed25519", "Alice")
+    config = tmp_path / "config.json"
+    save_identity(
+        path=config,
+        identity_id="alice",
+        label="Alice",
+        key=key,
+        origin="https://login.example",
+        namespace="example-login-v1",
+    )
+    monkeypatch.delenv("SSH_AUTH_SOCK", raising=False)
+    configured = __import__("ident.config", fromlist=["load_config"]).load_config(config)
+    discovered = discover_ssh_keypairs(ssh)
+    seen_paths = {identity.key.resolve() for identity in configured}
+    seen_fingerprints = {identity_fingerprint(identity) for identity in configured}
+    remaining = [
+        item
+        for item in discovered
+        if item.key not in seen_paths and item.fingerprint not in seen_fingerprints
+    ]
+    assert remaining == []

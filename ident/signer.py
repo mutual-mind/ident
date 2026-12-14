@@ -342,13 +342,19 @@ def _main(argv: list[str] | None = None) -> int:
         print(f"configured {identity_id} in {path}")
         return 0
     if args.list:
-        for identity in load_config(args.config, missing_ok=True):
+        configured = load_config(args.config, missing_ok=True)
+        seen_paths: set[Path] = set()
+        seen_fingerprints: set[str] = set()
+        for identity in configured:
+            fingerprint = identity_fingerprint(identity)
+            seen_paths.add(identity.key.expanduser().resolve())
+            seen_fingerprints.add(fingerprint)
             print(
                 "\t".join(
                     (
                         identity.id,
                         identity.label,
-                        identity_fingerprint(identity),
+                        fingerprint,
                         identity.source,
                         ",".join(identity.origins),
                         ",".join(identity.namespaces),
@@ -358,6 +364,8 @@ def _main(argv: list[str] | None = None) -> int:
             )
         if not args.no_discover:
             for candidate in discover_ssh_keypairs(args.ssh_dir):
+                if candidate.key in seen_paths or candidate.fingerprint in seen_fingerprints:
+                    continue
                 print(
                     "\t".join(
                         (
