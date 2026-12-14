@@ -1,0 +1,15 @@
+# Changelog
+
+## 2.0.0
+
+- replace deprecated RSA message recovery with OpenSSH SSHSIG;
+- bind challenges to an HTTPS origin, protocol namespace, action, nonce, and expiry;
+- add a generic `ident-ssh:` desktop signing broker;
+- scope local identities by origin × namespace × action;
+- support Linux, Windows, and macOS release builds;
+- expose Python APIs and CLI commands for challenge issue, proof generation, and verification;
+- retain the 1.x scripts under `legacy/v1/` for historical reference.
+
+## 1.0.3
+
+Historical RSA challenge-response and manifest-signing implementation.

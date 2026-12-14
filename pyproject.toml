@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ident"
+version = "2.0.0"
+description = "Origin-bound website authentication with existing SSH keypairs"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [
+  {name = "Mindey"},
+  {name = "Saya", email = "saya@saya.si"},
+]
+keywords = ["ssh", "sshsig", "authentication", "passwordless", "webauthn"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Security :: Cryptography",
+]
+
+[project.optional-dependencies]
+legacy = ["cryptography>=41"]
+test = ["pytest>=8"]
+build = ["pyinstaller>=6.10"]
+
+[project.scripts]
+ident = "ident.cli:main"
+ident-ssh-signer = "ident.signer:main"
+
+[project.urls]
+Homepage = "https://github.com/mutual-mind/ident"
+Repository = "https://github.com/mutual-mind/ident"
+Issues = "https://github.com/mutual-mind/ident/issues"
+
+[tool.setuptools.packages.find]
+include = ["ident*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
