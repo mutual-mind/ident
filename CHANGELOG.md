@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.1.1
+
+- display the generated authentication response in a selected native text field;
+- keep the response copied to the clipboard while preserving a visible manual-copy path;
+- emit compact one-line proof JSON suitable for the two-field website interface.
+
 ## 2.1.0
 
 - discover usable SSH keypairs represented under `~/.ssh`;
