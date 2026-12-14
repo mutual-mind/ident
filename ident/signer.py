@@ -219,6 +219,65 @@ def notify(text: str, *, error: bool = False) -> None:
         )
 
 
+def present_response(
+    response: str,
+    *,
+    challenge: Challenge,
+    clipboard: str | None,
+) -> None:
+    copied = (
+        f"The response is already copied to the {clipboard}."
+        if clipboard
+        else "Copy the selected response below."
+    )
+    prompt = (
+        f"Response for {challenge.origin}\n\n"
+        f"{copied} Paste it into the website's response field."
+    )
+    kdialog = _kdialog()
+    if kdialog:
+        # KDialog focuses and selects the default input text, making the literal
+        # response available even when clipboard integration is unavailable.
+        subprocess.run(
+            [kdialog, "--title", APP_NAME, "--inputbox", prompt, response],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        return
+
+    root = _tk_root()
+    if root is not None:
+        import tkinter as tk
+        from tkinter import ttk
+
+        window = tk.Toplevel(root)
+        window.title(APP_NAME)
+        window.resizable(True, False)
+        ttk.Label(window, text=prompt, justify="left", padding=12).pack(fill="x")
+        value = tk.StringVar(value=response)
+        entry = ttk.Entry(window, textvariable=value, width=92)
+        entry.pack(fill="x", padx=12, pady=(0, 10))
+        entry.focus_set()
+        entry.selection_range(0, tk.END)
+        entry.icursor(tk.END)
+        buttons = ttk.Frame(window)
+        buttons.pack(fill="x", padx=12, pady=(0, 12))
+        ttk.Button(
+            buttons,
+            text="Copy again",
+            command=lambda: copy_to_clipboard(value.get()),
+        ).pack(side="left")
+        ttk.Button(buttons, text="Close", command=window.destroy).pack(side="right")
+        window.protocol("WM_DELETE_WINDOW", window.destroy)
+        window.grab_set()
+        root.wait_window(window)
+        root.destroy()
+        return
+
+    print(response)
+
+
 def sign_uri(
     uri: str,
     *,
@@ -391,7 +450,7 @@ def _main(argv: list[str] | None = None) -> int:
         include_discovered=not args.no_discover,
         require_confirmation=not args.no_confirm,
     )
-    encoded = json.dumps(proof, ensure_ascii=False, indent=2)
+    encoded = json.dumps(proof, ensure_ascii=False, separators=(",", ":"))
     clipboard: str | None = None
     try:
         clipboard = copy_to_clipboard(encoded)
@@ -400,13 +459,11 @@ def _main(argv: list[str] | None = None) -> int:
     if args.print_proof or clipboard is None:
         print(encoded)
     if not args.no_confirm:
-        if clipboard:
-            notify(
-                f"A one-time proof for {challenge.origin} was copied to the {clipboard}.\n\n"
-                "Return to the browser and paste it into the proof field."
-            )
-        else:
-            notify("The proof was generated, but no clipboard provider was available.", error=True)
+        present_response(
+            encoded,
+            challenge=challenge,
+            clipboard=clipboard,
+        )
     return 0
 
 

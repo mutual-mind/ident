@@ -166,8 +166,7 @@ which one to use and displays each SHA-256 fingerprint. A discovered key is
 used for that one approval; it is not silently remembered as an origin binding.
 
 It shows the origin, action, namespace, label, and SHA-256 fingerprint before
-signing. The resulting proof is placed on the clipboard. Clipboard failure
-falls back to printing the proof.
+signing. The resulting response is placed on the clipboard and displayed in a selected native text field, so the relationship between the challenge and response remains visible. Clipboard failure still leaves a manual-copy path.
 
 ### Linux
 

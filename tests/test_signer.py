@@ -70,3 +70,21 @@ def test_linux_kdialog_confirmation_is_used_without_x11(tmp_path: Path, monkeypa
     from ident.config import load_config
     confirm(challenge, load_config(config)[0])
     assert calls and "--yesno" in calls[0]
+
+
+def test_response_is_shown_as_selected_kdialog_input(monkeypatch) -> None:
+    from ident.protocol import issue_challenge
+    from ident.signer import present_response
+
+    challenge = issue_challenge("https://login.example", namespace="example-login-v1")
+    calls = []
+    monkeypatch.setattr("ident.signer._kdialog", lambda: "/usr/bin/kdialog")
+    monkeypatch.setattr(
+        "ident.signer.subprocess.run",
+        lambda args, **kwargs: calls.append((args, kwargs)) or type("R", (), {"returncode": 0})(),
+    )
+    present_response('{"proof":"literal"}', challenge=challenge, clipboard="Wayland clipboard")
+    command, kwargs = calls[0]
+    assert "--inputbox" in command
+    assert command[-1] == '{"proof":"literal"}'
+    assert kwargs["stdout"] is not None
