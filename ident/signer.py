@@ -1,0 +1,291 @@
+"""Cross-platform desktop broker for origin-bound SSHSIG login challenges."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+from .clipboard import ClipboardError, copy as copy_to_clipboard
+from .config import Identity, default_config_path, load_config, save_identity
+from .protocol import Challenge, ProtocolError, parse_signing_uri
+from .sshsig import SSHSIGError, create_proof, fingerprint_for
+
+APP_NAME = "Ident SSH Signer"
+URI_SCHEMES = ("ident-ssh", "org.mutualmind.ssh-sign")
+
+
+class SignerError(RuntimeError):
+    pass
+
+
+def _tk_root():
+    try:
+        import tkinter as tk
+        root = tk.Tk()
+        root.withdraw()
+        return root
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def choose_identity(identities: list[Identity], challenge: Challenge) -> Identity:
+    allowed = [identity for identity in identities if identity.permits(challenge)]
+    if not allowed:
+        raise SignerError(
+            f"no configured SSH identity permits {challenge.action} at {challenge.origin} "
+            f"under namespace {challenge.namespace}"
+        )
+    if len(allowed) == 1:
+        return allowed[0]
+
+    root = _tk_root()
+    if root is not None:
+        import tkinter as tk
+        from tkinter import ttk
+
+        selected: list[Identity] = []
+        window = tk.Toplevel(root)
+        window.title(APP_NAME)
+        window.resizable(False, False)
+        ttk.Label(
+            window,
+            text=f"Choose an identity for\n{challenge.origin}",
+            justify="left",
+            padding=12,
+        ).pack(fill="x")
+        for identity in allowed:
+            text = f"{identity.label}\n{fingerprint_for(identity.key)}"
+            ttk.Button(
+                window,
+                text=text,
+                command=lambda item=identity: (selected.append(item), window.destroy()),
+            ).pack(fill="x", padx=12, pady=4)
+        ttk.Button(window, text="Cancel", command=window.destroy).pack(padx=12, pady=12)
+        window.protocol("WM_DELETE_WINDOW", window.destroy)
+        window.grab_set()
+        root.wait_window(window)
+        root.destroy()
+        if selected:
+            return selected[0]
+        raise SignerError("identity selection was canceled")
+
+    if not sys.stdin.isatty():
+        raise SignerError("several identities match; pass --identity")
+    for index, identity in enumerate(allowed, 1):
+        print(
+            f"{index}. {identity.label} — {fingerprint_for(identity.key)}",
+            file=sys.stderr,
+        )
+    try:
+        return allowed[int(input("Identity number: ")) - 1]
+    except (ValueError, IndexError) as exc:
+        raise SignerError("invalid identity selection") from exc
+
+
+def confirm(challenge: Challenge, identity: Identity) -> None:
+    text = (
+        "Approve SSH authentication?\n\n"
+        f"Origin: {challenge.origin}\n"
+        f"Action: {challenge.action}\n"
+        f"Namespace: {challenge.namespace}\n"
+        f"Identity: {identity.label}\n"
+        f"Fingerprint: {fingerprint_for(identity.key)}\n\n"
+        "Only approve if you initiated this request."
+    )
+    root = _tk_root()
+    if root is not None:
+        from tkinter import messagebox
+        approved = messagebox.askyesno(APP_NAME, text, parent=root)
+        root.destroy()
+        if not approved:
+            raise SignerError("signing was canceled")
+        return
+    if not sys.stdin.isatty():
+        raise SignerError("local confirmation is unavailable")
+    print(text, file=sys.stderr)
+    if input("Type YES to approve: ") != "YES":
+        raise SignerError("signing was canceled")
+
+
+def notify(text: str, *, error: bool = False) -> None:
+    root = _tk_root()
+    if root is not None:
+        from tkinter import messagebox
+        (messagebox.showerror if error else messagebox.showinfo)(APP_NAME, text, parent=root)
+        root.destroy()
+        return
+    if shutil.which("notify-send"):
+        subprocess.run(
+            ["notify-send", "--urgency", "critical" if error else "normal", APP_NAME, text],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+
+def sign_uri(
+    uri: str,
+    *,
+    config_path: Path | None = None,
+    identity_id: str | None = None,
+    require_confirmation: bool = True,
+) -> tuple[dict[str, str], Identity, Challenge]:
+    challenge = parse_signing_uri(uri, accepted_namespaces=None)
+    identities = load_config(config_path)
+    if identity_id:
+        identities = [i for i in identities if i.id == identity_id]
+        if not identities:
+            raise SignerError(f"unknown configured identity: {identity_id}")
+    identity = choose_identity(identities, challenge)
+    if require_confirmation:
+        confirm(challenge, identity)
+    return create_proof(challenge, identity.key), identity, challenge
+
+
+def _quoted_executable() -> str:
+    executable = Path(sys.executable if getattr(sys, "frozen", False) else shutil.which("ident-ssh-signer") or sys.argv[0]).resolve()
+    return str(executable)
+
+
+def install_uri_handler() -> None:
+    executable = _quoted_executable()
+    if os.name == "nt":
+        import winreg
+        for scheme in URI_SCHEMES:
+            root = fr"Software\Classes\{scheme}"
+            with winreg.CreateKey(winreg.HKEY_CURRENT_USER, root) as key:
+                winreg.SetValueEx(key, None, 0, winreg.REG_SZ, f"URL:{APP_NAME}")
+                winreg.SetValueEx(key, "URL Protocol", 0, winreg.REG_SZ, "")
+            with winreg.CreateKey(winreg.HKEY_CURRENT_USER, root + r"\shell\open\command") as key:
+                winreg.SetValueEx(key, None, 0, winreg.REG_SZ, f'"{executable}" "%1"')
+        return
+    if sys.platform == "darwin":
+        raise SignerError(
+            "install the signed Ident SSH Signer.app bundle; its Info.plist registers ident-ssh"
+        )
+    data_home = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
+    applications = data_home / "applications"
+    applications.mkdir(parents=True, exist_ok=True)
+    desktop = applications / "org.ident.SSHSigner.desktop"
+    desktop.write_text(
+        "\n".join(
+            (
+                "[Desktop Entry]",
+                "Type=Application",
+                f"Name={APP_NAME}",
+                f"Exec={shlex.quote(executable)} %u",
+                "Terminal=false",
+                "NoDisplay=true",
+                "MimeType=x-scheme-handler/ident-ssh;x-scheme-handler/org.mutualmind.ssh-sign;",
+                "Categories=Utility;Security;",
+                "",
+            )
+        ),
+        encoding="utf-8",
+    )
+    if shutil.which("update-desktop-database"):
+        subprocess.run(["update-desktop-database", str(applications)], check=False)
+    if shutil.which("xdg-mime"):
+        for scheme in URI_SCHEMES:
+            subprocess.run(
+                ["xdg-mime", "default", desktop.name, f"x-scheme-handler/{scheme}"],
+                check=True,
+            )
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Approve and sign origin-bound website challenges with an SSH key"
+    )
+    parser.add_argument("uri", nargs="?", help="ident-ssh:/v1 URI from a website")
+    parser.add_argument("--config", type=Path, default=default_config_path())
+    parser.add_argument("--identity", help="select one configured identity")
+    parser.add_argument("--no-confirm", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--print", dest="print_proof", action="store_true")
+    parser.add_argument("--install-handler", action="store_true")
+    parser.add_argument("--list", action="store_true", help="list configured identities")
+    parser.add_argument(
+        "--configure",
+        nargs=6,
+        metavar=("ID", "LABEL", "KEY", "ORIGIN", "NAMESPACE", "ACTION"),
+        help="add or replace one scoped identity",
+    )
+    args = parser.parse_args(argv)
+
+    if args.install_handler:
+        install_uri_handler()
+        print("installed ident-ssh URI handler")
+        return 0
+    if args.configure:
+        identity_id, label, key, origin, namespace, action = args.configure
+        key_path = Path(key).expanduser()
+        if not key_path.exists():
+            raise SignerError(f"SSH key does not exist: {key_path}")
+        path = save_identity(
+            path=args.config,
+            identity_id=identity_id,
+            label=label,
+            key=key_path,
+            origin=origin,
+            namespace=namespace,
+            action=action,
+        )
+        print(f"configured {identity_id} in {path}")
+        return 0
+    if args.list:
+        for identity in load_config(args.config):
+            print(
+                "\t".join(
+                    (
+                        identity.id,
+                        identity.label,
+                        fingerprint_for(identity.key),
+                        ",".join(identity.origins),
+                        ",".join(identity.namespaces),
+                        ",".join(identity.actions),
+                    )
+                )
+            )
+        return 0
+    if not args.uri:
+        parser.error("a signing URI is required")
+
+    proof, identity, challenge = sign_uri(
+        args.uri,
+        config_path=args.config,
+        identity_id=args.identity,
+        require_confirmation=not args.no_confirm,
+    )
+    encoded = json.dumps(proof, ensure_ascii=False, indent=2)
+    clipboard: str | None = None
+    try:
+        clipboard = copy_to_clipboard(encoded)
+    except ClipboardError:
+        pass
+    if args.print_proof or clipboard is None:
+        print(encoded)
+    if not args.no_confirm:
+        if clipboard:
+            notify(
+                f"A one-time proof for {challenge.origin} was copied to the {clipboard}.\n\n"
+                "Return to the browser and paste it into the proof field."
+            )
+        else:
+            notify("The proof was generated, but no clipboard provider was available.", error=True)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except (ClipboardError, ProtocolError, SignerError, SSHSIGError, OSError, subprocess.SubprocessError) as exc:
+        message = f"{APP_NAME}: {exc}"
+        notify(message, error=True)
+        print(message, file=sys.stderr)
+        raise SystemExit(2)

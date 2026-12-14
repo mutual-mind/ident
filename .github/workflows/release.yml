@@ -1,0 +1,71 @@
+name: Build signer releases
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact: ident-ssh-signer-linux-x86_64
+          - os: windows-latest
+            artifact: ident-ssh-signer-windows-x86_64
+          - os: macos-latest
+            artifact: ident-ssh-signer-macos-universal
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y python3-tk openssh-client
+      - name: Install build dependencies
+        run: python -m pip install -e ".[build]"
+      - name: Build
+        run: pyinstaller --noconfirm --clean packaging/ident-ssh-signer.spec
+      - name: Pack Unix artifact
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          mkdir -p package
+          cp dist/ident-ssh-signer package/
+          cp scripts/install-linux.sh LICENSE README.md package/
+          tar -czf "${{ matrix.artifact }}.tar.gz" -C package .
+          sha256sum "${{ matrix.artifact }}.tar.gz" > "${{ matrix.artifact }}.sha256"
+      - name: Pack Windows artifact
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force package | Out-Null
+          Copy-Item dist/ident-ssh-signer.exe package/
+          Copy-Item scripts/install-windows.ps1, LICENSE, README.md package/
+          Compress-Archive -Path package/* -DestinationPath "${{ matrix.artifact }}.zip"
+          (Get-FileHash "${{ matrix.artifact }}.zip" -Algorithm SHA256).Hash.ToLower() | Out-File "${{ matrix.artifact }}.sha256" -Encoding ascii
+      - name: Pack macOS artifact
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent "dist/Ident SSH Signer.app" "${{ matrix.artifact }}.zip"
+          shasum -a 256 "${{ matrix.artifact }}.zip" > "${{ matrix.artifact }}.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            ${{ matrix.artifact }}.*
+      - name: Attach to GitHub release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            ${{ matrix.artifact }}.*
+          generate_release_notes: true
