@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.0.1
+
+- use native `kdialog` approval and notification on KDE/Wayland systems;
+- return clean signer errors from installed console entry points instead of tracebacks.
+
 ## 2.0.0
 
 - replace deprecated RSA message recovery with OpenSSH SSHSIG;

@@ -20,6 +20,10 @@ APP_NAME = "Ident SSH Signer"
 URI_SCHEMES = ("ident-ssh", "org.mutualmind.ssh-sign")
 
 
+def _kdialog() -> str | None:
+    return shutil.which("kdialog") if sys.platform.startswith("linux") else None
+
+
 class SignerError(RuntimeError):
     pass
 
@@ -43,6 +47,23 @@ def choose_identity(identities: list[Identity], challenge: Challenge) -> Identit
         )
     if len(allowed) == 1:
         return allowed[0]
+
+    kdialog = _kdialog()
+    if kdialog:
+        args = [
+            kdialog,
+            "--title",
+            APP_NAME,
+            "--menu",
+            f"Choose an identity for {challenge.origin}",
+        ]
+        for identity in allowed:
+            args.extend((identity.id, f"{identity.label} — {fingerprint_for(identity.key)}"))
+        result = subprocess.run(args, check=False, capture_output=True, text=True)
+        if result.returncode != 0:
+            raise SignerError("identity selection was canceled")
+        selected = result.stdout.strip()
+        return next(identity for identity in allowed if identity.id == selected)
 
     root = _tk_root()
     if root is not None:
@@ -98,6 +119,16 @@ def confirm(challenge: Challenge, identity: Identity) -> None:
         f"Fingerprint: {fingerprint_for(identity.key)}\n\n"
         "Only approve if you initiated this request."
     )
+    kdialog = _kdialog()
+    if kdialog:
+        result = subprocess.run(
+            [kdialog, "--title", APP_NAME, "--yesno", text],
+            check=False,
+        )
+        if result.returncode != 0:
+            raise SignerError("signing was canceled")
+        return
+
     root = _tk_root()
     if root is not None:
         from tkinter import messagebox
@@ -114,6 +145,13 @@ def confirm(challenge: Challenge, identity: Identity) -> None:
 
 
 def notify(text: str, *, error: bool = False) -> None:
+    kdialog = _kdialog()
+    if kdialog:
+        subprocess.run(
+            [kdialog, "--title", APP_NAME, "--error" if error else "--msgbox", text],
+            check=False,
+        )
+        return
     root = _tk_root()
     if root is not None:
         from tkinter import messagebox
@@ -199,7 +237,7 @@ def install_uri_handler() -> None:
             )
 
 
-def main(argv: list[str] | None = None) -> int:
+def _main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Approve and sign origin-bound website challenges with an SSH key"
     )
@@ -281,11 +319,15 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-if __name__ == "__main__":
+def main(argv: list[str] | None = None) -> int:
     try:
-        raise SystemExit(main())
+        return _main(argv)
     except (ClipboardError, ProtocolError, SignerError, SSHSIGError, OSError, subprocess.SubprocessError) as exc:
         message = f"{APP_NAME}: {exc}"
         notify(message, error=True)
         print(message, file=sys.stderr)
-        raise SystemExit(2)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
