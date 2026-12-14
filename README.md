@@ -129,6 +129,8 @@ ident verify --bundle '<bundle>' --proof proof.json
 
 ## Desktop signer
 
+When several identities are usable, the first permitted identity is visibly selected. Double-click it, press Enter, or choose OK; selecting another row changes what OK will use.
+
 Configure one origin-scoped identity:
 
 ```bash

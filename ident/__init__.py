@@ -15,7 +15,7 @@ from .protocol import (
 )
 from .sshsig import SSHSIGError, create_proof, fingerprint_for, verify_proof
 
-__version__ = "2.1.1"
+__version__ = "2.1.2"
 
 
 def verify(challenge_response: str) -> dict:

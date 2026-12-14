@@ -88,3 +88,83 @@ def test_response_is_shown_as_selected_kdialog_input(monkeypatch) -> None:
     assert "--inputbox" in command
     assert command[-1] == '{"proof":"literal"}'
     assert kwargs["stdout"] is not None
+
+
+def test_zenity_chooser_preselects_first_and_uses_list_activation(monkeypatch) -> None:
+    from ident.config import Identity
+    from ident import signer
+
+    challenge = issue_challenge("https://login.example", namespace="example-login-v1")
+    first = Identity(
+        id="first",
+        label="First",
+        key=Path("/tmp/first"),
+        origins=(challenge.origin,),
+        namespaces=(challenge.namespace,),
+        actions=(challenge.action,),
+        source="configured",
+        fingerprint="SHA256:first",
+    )
+    second = Identity(
+        id="second",
+        label="Second",
+        key=Path("/tmp/second"),
+        origins=(challenge.origin,),
+        namespaces=(challenge.namespace,),
+        actions=(challenge.action,),
+        source="discovered",
+        fingerprint="SHA256:second",
+    )
+    calls = []
+    monkeypatch.setattr(signer, "_zenity", lambda: "/usr/bin/zenity")
+    monkeypatch.setattr(signer, "_kdialog", lambda: None)
+    monkeypatch.setattr(
+        signer.subprocess,
+        "run",
+        lambda args, **kwargs: calls.append(args)
+        or type("R", (), {"returncode": 0, "stdout": "first\n"})(),
+    )
+    assert signer.choose_identity([first, second], challenge) is first
+    command = calls[0]
+    assert "--list" in command
+    assert any("Double-click an identity" in part for part in command)
+    assert command.index("first") < command.index("second")
+
+
+def test_kdialog_fallback_has_visible_default_selection(monkeypatch) -> None:
+    from ident.config import Identity
+    from ident import signer
+
+    challenge = issue_challenge("https://login.example", namespace="example-login-v1")
+    first = Identity(
+        id="first",
+        label="First",
+        key=Path("/tmp/first"),
+        origins=(challenge.origin,),
+        namespaces=(challenge.namespace,),
+        actions=(challenge.action,),
+        source="configured",
+        fingerprint="SHA256:first",
+    )
+    second = Identity(
+        id="second",
+        label="Second",
+        key=Path("/tmp/second"),
+        origins=(challenge.origin,),
+        namespaces=(challenge.namespace,),
+        actions=(challenge.action,),
+        source="discovered",
+        fingerprint="SHA256:second",
+    )
+    calls = []
+    monkeypatch.setattr(signer, "_zenity", lambda: None)
+    monkeypatch.setattr(signer, "_kdialog", lambda: "/usr/bin/kdialog")
+    monkeypatch.setattr(
+        signer.subprocess,
+        "run",
+        lambda args, **kwargs: calls.append(args)
+        or type("R", (), {"returncode": 0, "stdout": "first\n"})(),
+    )
+    assert signer.choose_identity([first, second], challenge) is first
+    command = calls[0]
+    assert command[command.index("--default") + 1] == "first"
