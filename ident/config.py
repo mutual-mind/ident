@@ -21,6 +21,8 @@ class Identity:
     origins: tuple[str, ...]
     namespaces: tuple[str, ...]
     actions: tuple[str, ...]
+    source: str = "configured"
+    fingerprint: str | None = None
 
     def permits(self, challenge: Challenge) -> bool:
         return (
@@ -45,11 +47,15 @@ def sys_platform() -> str:
     return sys.platform
 
 
-def load_config(path: Path | None = None) -> list[Identity]:
+def load_config(
+    path: Path | None = None, *, missing_ok: bool = False
+) -> list[Identity]:
     path = path or default_config_path()
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError as exc:
+        if missing_ok:
+            return []
         raise ProtocolError(f"signer configuration does not exist: {path}") from exc
     except json.JSONDecodeError as exc:
         raise ProtocolError(f"signer configuration is invalid JSON: {path}") from exc

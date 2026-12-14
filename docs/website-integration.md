@@ -37,3 +37,11 @@
 The explicit paste is intentional in v1: the signer has no browser cookies and
 does not operate a localhost callback server. A later browser extension may
 provide a narrower direct return channel without changing the protocol.
+
+## Local key discovery
+
+The desktop signer may discover keypairs from the user's `~/.ssh` directory.
+This is a local usability feature, not a website API. The relying party never
+receives a key inventory; it receives only the one public key selected for the
+current proof. Sites must not infer that a selected key is the user's only or
+primary identity.

@@ -34,6 +34,7 @@ def test_signer_selects_only_permitted_identity(tmp_path: Path) -> None:
     proof, identity, parsed = sign_uri(
         challenge.signing_uri(),
         config_path=config,
+        include_discovered=False,
         require_confirmation=False,
     )
     assert identity.id == "alice"
