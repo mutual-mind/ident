@@ -168,3 +168,78 @@ def test_kdialog_fallback_has_visible_default_selection(monkeypatch) -> None:
     assert signer.choose_identity([first, second], challenge) is first
     command = calls[0]
     assert command[command.index("--default") + 1] == "first"
+
+
+def test_external_gtk_protocol_signs_then_copies_in_one_session(monkeypatch) -> None:
+    import io
+
+    from ident.config import Identity
+    from ident import signer
+
+    challenge = issue_challenge("https://login.example", namespace="example-login-v1")
+    identity = Identity(
+        id="alice",
+        label="Alice",
+        key=Path("/tmp/alice"),
+        origins=(challenge.origin,),
+        namespaces=(challenge.namespace,),
+        actions=(challenge.action,),
+        source="configured",
+        fingerprint="SHA256:alice",
+    )
+
+    class InputPipe(io.StringIO):
+        def flush(self) -> None:
+            return None
+
+    class OutputPipe:
+        def __init__(self) -> None:
+            self.lines = iter(('{' '"event":"approve"' '}\n', '{' '"event":"copy"' '}\n'))
+
+        def readline(self) -> str:
+            try:
+                return next(self.lines)
+            except StopIteration:
+                return ""
+
+    class FakeProcess:
+        def __init__(self) -> None:
+            self.stdin = InputPipe()
+            self.stdout = OutputPipe()
+            self.returncode = None
+
+        def poll(self):
+            return self.returncode
+
+        def wait(self, timeout=None):
+            self.returncode = 0
+            return 0
+
+        def terminate(self):
+            self.returncode = 0
+
+        def kill(self):
+            self.returncode = -9
+
+    process = FakeProcess()
+    copied: list[str] = []
+    monkeypatch.setattr(signer, "_external_gtk_command", lambda: ("python3", "helper.py"))
+    monkeypatch.setattr(signer.subprocess, "Popen", lambda *a, **k: process)
+    monkeypatch.setattr(
+        signer,
+        "create_proof",
+        lambda _challenge, _key: {
+            "schema_version": "ident.sshsig-proof.v1",
+            "challenge_id": challenge.id,
+            "public_key": "ssh-ed25519 AAAA",
+            "signature": "signature",
+        },
+    )
+    monkeypatch.setattr(signer, "copy_to_clipboard", copied.append)
+
+    proof, encoded = signer._interactive_sign_response_external_gtk(challenge, identity)
+    assert proof["challenge_id"] == challenge.id
+    assert copied == [encoded]
+    transcript = process.stdin.getvalue()
+    assert '"event": "response"' in transcript or '"event":"response"' in transcript
+    assert '{"event":"copied"}' in transcript

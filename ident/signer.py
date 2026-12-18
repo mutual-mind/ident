@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import os
 import shlex
@@ -218,8 +219,9 @@ def choose_identity(identities: list[Identity], challenge: Challenge) -> Identit
         raise SignerError("invalid identity selection") from exc
 
 
-def confirm(challenge: Challenge, identity: Identity) -> None:
-    text = (
+
+def confirmation_text(challenge: Challenge, identity: Identity) -> str:
+    return (
         "Approve SSH authentication?\n\n"
         f"Origin: {challenge.origin}\n"
         f"Action: {challenge.action}\n"
@@ -229,6 +231,335 @@ def confirm(challenge: Challenge, identity: Identity) -> None:
         f"Key source: {identity.source}\n\n"
         "Only approve if you initiated this request."
     )
+
+
+def _gtk_runtime():
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        import gi
+
+        gi.require_version("Gtk", "4.0")
+        from gi.repository import GLib, Gtk
+
+        if not Gtk.init_check():
+            return None
+        return Gtk, GLib
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _interactive_sign_response_gtk(
+    challenge: Challenge,
+    identity: Identity,
+) -> tuple[dict[str, str], str] | None:
+    runtime = _gtk_runtime()
+    if runtime is None:
+        return None
+    Gtk, GLib = runtime
+    loop = GLib.MainLoop()
+    state: dict[str, object] = {"stage": "approve", "proof": None, "encoded": None}
+
+    window = Gtk.Window(title=APP_NAME)
+    window.set_default_size(760, 260)
+    window.set_resizable(True)
+    outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+    outer.set_margin_top(18)
+    outer.set_margin_bottom(18)
+    outer.set_margin_start(18)
+    outer.set_margin_end(18)
+    window.set_child(outer)
+
+    message = Gtk.Label(label=confirmation_text(challenge, identity))
+    message.set_xalign(0)
+    message.set_wrap(True)
+    message.set_selectable(True)
+    outer.append(message)
+
+    response_label = Gtk.Label(label="response")
+    response_label.set_xalign(0)
+    response_label.set_visible(False)
+    outer.append(response_label)
+
+    response = Gtk.Entry()
+    response.set_hexpand(True)
+    response.set_visible(False)
+    outer.append(response)
+
+    buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+    buttons.set_halign(Gtk.Align.END)
+    outer.append(buttons)
+    cancel = Gtk.Button(label="No")
+    accept = Gtk.Button(label="Yes")
+    buttons.append(cancel)
+    buttons.append(accept)
+
+    def close_window(*_args):
+        window.close()
+        if loop.is_running():
+            loop.quit()
+        return False
+
+    def on_cancel(_button):
+        close_window()
+
+    def on_accept(_button):
+        if state["stage"] == "approve":
+            proof = create_proof(challenge, identity.key)
+            encoded = json.dumps(proof, ensure_ascii=False, separators=(",", ":"))
+            state["proof"] = proof
+            state["encoded"] = encoded
+            state["stage"] = "response"
+            message.set_label(
+                f"Response for {challenge.origin}\n\n"
+                "Copy this response into the website's response field."
+            )
+            response.set_text(encoded)
+            response_label.set_visible(True)
+            response.set_visible(True)
+            response.grab_focus()
+            response.select_region(0, -1)
+            cancel.set_label("Cancel")
+            accept.set_label("Copy")
+            return
+        encoded = str(state["encoded"])
+        try:
+            copy_to_clipboard(encoded)
+        except ClipboardError as exc:
+            message.set_label(
+                f"Response for {challenge.origin}\n\n"
+                f"Clipboard copy failed: {exc}. The response remains selected below."
+            )
+            response.grab_focus()
+            response.select_region(0, -1)
+            return
+        close_window()
+
+    cancel.connect("clicked", on_cancel)
+    accept.connect("clicked", on_accept)
+    window.connect("close-request", close_window)
+    window.present()
+    loop.run()
+    proof = state["proof"]
+    encoded = state["encoded"]
+    if proof is None or encoded is None:
+        raise SignerError("signing was canceled")
+    return proof, str(encoded)
+
+
+
+@functools.lru_cache(maxsize=1)
+def _external_gtk_command() -> tuple[str, str] | None:
+    if not sys.platform.startswith("linux"):
+        return None
+    helper = Path(__file__).with_name("gtk_dialog_helper.py")
+    if not helper.is_file():
+        return None
+    candidates = [Path("/usr/bin/python3"), Path("/usr/local/bin/python3")]
+    for candidate in candidates:
+        if not candidate.is_file():
+            continue
+        result = subprocess.run(
+            [
+                str(candidate),
+                "-c",
+                "import gi; gi.require_version('Gtk','4.0'); from gi.repository import Gtk; "
+                "raise SystemExit(0 if Gtk.init_check() else 1)",
+            ],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+        )
+        if result.returncode == 0:
+            return str(candidate), str(helper)
+    return None
+
+
+def _interactive_sign_response_external_gtk(
+    challenge: Challenge,
+    identity: Identity,
+) -> tuple[dict[str, str], str] | None:
+    command = _external_gtk_command()
+    if command is None:
+        return None
+    process = subprocess.Popen(
+        list(command),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        bufsize=1,
+    )
+    assert process.stdin is not None
+    assert process.stdout is not None
+    request = {
+        "origin": challenge.origin,
+        "confirmation": confirmation_text(challenge, identity),
+    }
+    process.stdin.write(json.dumps(request, separators=(",", ":")) + "\n")
+    process.stdin.flush()
+    proof: dict[str, str] | None = None
+    encoded: str | None = None
+    try:
+        while True:
+            line = process.stdout.readline()
+            if not line:
+                if process.poll() is None:
+                    continue
+                if proof is None:
+                    return None
+                raise SignerError("the graphical signer closed unexpectedly")
+            event = json.loads(line)
+            kind = event.get("event")
+            if kind == "approve":
+                try:
+                    proof = create_proof(challenge, identity.key)
+                    encoded = json.dumps(proof, ensure_ascii=False, separators=(",", ":"))
+                except Exception as exc:  # noqa: BLE001
+                    process.stdin.write(
+                        json.dumps({"event": "fatal", "message": str(exc)}) + "\n"
+                    )
+                    process.stdin.flush()
+                    continue
+                process.stdin.write(
+                    json.dumps({"event": "response", "value": encoded}) + "\n"
+                )
+                process.stdin.flush()
+                continue
+            if kind == "copy":
+                if encoded is None:
+                    raise SignerError("the response was requested before signing")
+                try:
+                    copy_to_clipboard(encoded)
+                except ClipboardError as exc:
+                    process.stdin.write(
+                        json.dumps({"event": "copy_error", "message": str(exc)}) + "\n"
+                    )
+                    process.stdin.flush()
+                    continue
+                process.stdin.write('{"event":"copied"}\n')
+                process.stdin.flush()
+                process.wait(timeout=5)
+                assert proof is not None
+                return proof, encoded
+            if kind == "cancel":
+                process.wait(timeout=5)
+                raise SignerError("signing was canceled")
+            if kind == "cancel_response":
+                process.wait(timeout=5)
+                if proof is None or encoded is None:
+                    raise SignerError("signing was canceled")
+                return proof, encoded
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                process.kill()
+
+
+def _interactive_sign_response_tk(
+    challenge: Challenge,
+    identity: Identity,
+) -> tuple[dict[str, str], str] | None:
+    root = _tk_root()
+    if root is None:
+        return None
+    import tkinter as tk
+    from tkinter import ttk
+
+    state: dict[str, object] = {"stage": "approve", "proof": None, "encoded": None}
+    window = tk.Toplevel(root)
+    window.title(APP_NAME)
+    window.minsize(720, 260)
+    message = ttk.Label(
+        window,
+        text=confirmation_text(challenge, identity),
+        justify="left",
+        padding=14,
+        wraplength=680,
+    )
+    message.pack(fill="x")
+    response_label = ttk.Label(window, text="response")
+    response = ttk.Entry(window, width=92)
+    buttons = ttk.Frame(window, padding=(14, 8, 14, 14))
+    buttons.pack(side="bottom", fill="x")
+    cancel = ttk.Button(buttons, text="No")
+    accept = ttk.Button(buttons, text="Yes")
+    cancel.pack(side="right")
+    accept.pack(side="right", padx=(0, 8))
+
+    def close_window():
+        window.destroy()
+
+    def on_accept():
+        if state["stage"] == "approve":
+            proof = create_proof(challenge, identity.key)
+            encoded = json.dumps(proof, ensure_ascii=False, separators=(",", ":"))
+            state["proof"] = proof
+            state["encoded"] = encoded
+            state["stage"] = "response"
+            message.configure(
+                text=(
+                    f"Response for {challenge.origin}\n\n"
+                    "Copy this response into the website's response field."
+                )
+            )
+            response_label.pack(fill="x", padx=14)
+            response.pack(fill="x", padx=14, pady=(2, 6))
+            response.delete(0, tk.END)
+            response.insert(0, encoded)
+            response.focus_set()
+            response.selection_range(0, tk.END)
+            cancel.configure(text="Cancel")
+            accept.configure(text="Copy")
+            return
+        try:
+            copy_to_clipboard(str(state["encoded"]))
+        except ClipboardError as exc:
+            message.configure(
+                text=(
+                    f"Response for {challenge.origin}\n\n"
+                    f"Clipboard copy failed: {exc}. The response remains selected below."
+                )
+            )
+            response.focus_set()
+            response.selection_range(0, tk.END)
+            return
+        close_window()
+
+    cancel.configure(command=close_window)
+    accept.configure(command=on_accept)
+    window.bind("<Escape>", lambda _event: close_window())
+    window.protocol("WM_DELETE_WINDOW", close_window)
+    window.grab_set()
+    accept.focus_set()
+    root.wait_window(window)
+    root.destroy()
+    proof = state["proof"]
+    encoded = state["encoded"]
+    if proof is None or encoded is None:
+        raise SignerError("signing was canceled")
+    return proof, str(encoded)
+
+
+def interactive_sign_response(
+    challenge: Challenge,
+    identity: Identity,
+) -> tuple[dict[str, str], str] | None:
+    result = _interactive_sign_response_gtk(challenge, identity)
+    if result is not None:
+        return result
+    result = _interactive_sign_response_external_gtk(challenge, identity)
+    if result is not None:
+        return result
+    return _interactive_sign_response_tk(challenge, identity)
+
+
+def confirm(challenge: Challenge, identity: Identity) -> None:
+    text = confirmation_text(challenge, identity)
     kdialog = _kdialog()
     if kdialog:
         result = subprocess.run(
@@ -499,6 +830,26 @@ def _main(argv: list[str] | None = None) -> int:
         return 0
     if not args.uri:
         parser.error("a signing URI is required")
+
+    if not args.no_confirm:
+        challenge = parse_signing_uri(args.uri, accepted_namespaces=None)
+        identities = available_identities(
+            challenge,
+            config_path=args.config,
+            ssh_dir=args.ssh_dir,
+            include_discovered=not args.no_discover,
+        )
+        if args.identity:
+            identities = [i for i in identities if i.id == args.identity]
+            if not identities:
+                raise SignerError(f"unknown or disallowed identity: {args.identity}")
+        identity = choose_identity(identities, challenge)
+        interactive = interactive_sign_response(challenge, identity)
+        if interactive is not None:
+            _proof, encoded = interactive
+            if args.print_proof:
+                print(encoded)
+            return 0
 
     proof, identity, challenge = sign_uri(
         args.uri,

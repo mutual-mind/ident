@@ -9,7 +9,7 @@ a = Analysis(
     [str(entry)],
     pathex=[str(ROOT)],
     binaries=[],
-    datas=[],
+    datas=[(str(ROOT / "ident" / "gtk_dialog_helper.py"), "ident")],
     hiddenimports=["tkinter", "tkinter.ttk", "tkinter.messagebox"],
     hookspath=[],
     hooksconfig={},
