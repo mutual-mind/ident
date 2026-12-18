@@ -168,7 +168,10 @@ which one to use and displays each SHA-256 fingerprint. A discovered key is
 used for that one approval; it is not silently remembered as an origin binding.
 
 It shows the origin, action, namespace, label, and SHA-256 fingerprint before
-signing. The resulting response is placed on the clipboard and displayed in a selected native text field, so the relationship between the challenge and response remains visible. Clipboard failure still leaves a manual-copy path.
+signing. Approval and response remain in one window: **Yes** transforms the
+origin/identity review into a selected response field with **Copy** and
+**Cancel**. Copy writes the response to the clipboard and closes the window;
+the selected literal remains manually copyable if clipboard integration fails.
 
 ### Linux
 

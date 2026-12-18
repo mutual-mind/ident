@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.1.3
+
+- keep approval and response in one graphical window;
+- transform Yes/No into a selected response with Copy/Cancel after signing;
+- copy only when Copy is pressed, while leaving the response manually selectable;
+- retain the existing terminal and headless confirmation paths.
+
 ## 2.1.2
 
 - preselect the first permitted identity in graphical key choosers;
