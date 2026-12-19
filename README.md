@@ -129,6 +129,11 @@ ident verify --bundle '<bundle>' --proof proof.json
 
 ## Desktop signer
 
+### No SSH key yet
+
+When no configured or discoverable SSH identity is available, the graphical signer can create a local Ed25519 identity. It shows the exact origin and storage directory first, asks for a local label, stores the private key under Ident's protected configuration directory, and immediately continues through the normal approval/response flow. The key is scoped locally to that origin × namespace × action. It has no separate passphrase in this first convenience mode, so the operating-system account and filesystem protect it; back it up securely because possession of the file controls the resulting website principal.
+
+
 When several identities are usable, the first permitted identity is visibly selected. Double-click it, press Enter, or choose OK; selecting another row changes what OK will use.
 
 Configure one origin-scoped identity:

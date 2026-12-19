@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.2.0
+
+- offer local Ed25519 identity creation when no usable SSH key exists;
+- scope generated identities to the exact origin, SSHSIG namespace, and action;
+- store generated private keys under Ident's mode-0700 configuration directory with mode 0600;
+- show the storage and recovery boundary before creation, then continue through the ordinary origin/fingerprint approval flow;
+- write a local recovery notice without exposing the key or key inventory to the website.
+
 ## 2.1.3
 
 - keep approval and response in one graphical window;

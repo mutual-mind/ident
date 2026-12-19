@@ -11,10 +11,12 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import Callable
 
 from .clipboard import ClipboardError, copy as copy_to_clipboard
 from .config import Identity, default_config_path, load_config, save_identity
 from .discovery import default_ssh_dir, discover_ssh_keypairs
+from .generation import default_identity_dir, generate_local_identity
 from .protocol import Challenge, ProtocolError, parse_signing_uri
 from .sshsig import SSHSIGError, create_proof, fingerprint_for
 
@@ -94,9 +96,16 @@ def _tk_root():
         return None
 
 
-def choose_identity(identities: list[Identity], challenge: Challenge) -> Identity:
+def choose_identity(
+    identities: list[Identity],
+    challenge: Challenge,
+    *,
+    create_identity: Callable[[], Identity] | None = None,
+) -> Identity:
     allowed = [identity for identity in identities if identity.permits(challenge)]
     if not allowed:
+        if create_identity is not None:
+            return create_identity()
         raise SignerError(
             f"no usable SSH identity permits {challenge.action} at {challenge.origin} "
             f"under namespace {challenge.namespace}"
@@ -218,6 +227,87 @@ def choose_identity(identities: list[Identity], challenge: Challenge) -> Identit
     except (ValueError, IndexError) as exc:
         raise SignerError("invalid identity selection") from exc
 
+
+
+def _prompt_text(prompt: str, default: str) -> str | None:
+    zenity = _zenity()
+    if zenity:
+        result = subprocess.run(
+            [zenity, "--entry", "--title", APP_NAME, "--text", prompt, "--entry-text", default],
+            check=False, capture_output=True, text=True,
+        )
+        return result.stdout.strip() if result.returncode == 0 else None
+    kdialog = _kdialog()
+    if kdialog:
+        result = subprocess.run(
+            [kdialog, "--title", APP_NAME, "--inputbox", prompt, default],
+            check=False, capture_output=True, text=True,
+        )
+        return result.stdout.strip() if result.returncode == 0 else None
+    root = _tk_root()
+    if root is not None:
+        from tkinter import simpledialog
+        value = simpledialog.askstring(APP_NAME, prompt, initialvalue=default, parent=root)
+        root.destroy()
+        return value.strip() if value else None
+    if sys.stdin.isatty():
+        value = input(f"{prompt} [{default}]: ").strip()
+        return value or default
+    return None
+
+
+def _confirm_creation(challenge: Challenge, directory: Path) -> bool:
+    text = (
+        "No existing SSH identity is available for this site.\n\n"
+        f"Create a local Ed25519 identity for:\n{challenge.origin}\n\n"
+        f"Private-key directory:\n{directory}\n\n"
+        "The key is protected by this operating-system account, not by a separate "
+        "passphrase. Back it up securely; losing the only copy may lose access, and "
+        "anyone who obtains it can authenticate as this principal."
+    )
+    zenity = _zenity()
+    if zenity:
+        return subprocess.run(
+            [zenity, "--question", "--title", APP_NAME, "--text", text,
+             "--ok-label", "Create identity", "--cancel-label", "Cancel"],
+            check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        ).returncode == 0
+    kdialog = _kdialog()
+    if kdialog:
+        return subprocess.run(
+            [kdialog, "--title", APP_NAME, "--yesno", text,
+             "--yes-label", "Create identity", "--no-label", "Cancel"],
+            check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        ).returncode == 0
+    root = _tk_root()
+    if root is not None:
+        from tkinter import messagebox
+        approved = messagebox.askyesno(APP_NAME, text, parent=root)
+        root.destroy()
+        return bool(approved)
+    if sys.stdin.isatty():
+        print(text, file=sys.stderr)
+        return input("Type CREATE to continue: ").strip() == "CREATE"
+    return False
+
+
+def create_identity_interactive(
+    challenge: Challenge, *, config_path: Path | None
+) -> Identity:
+    directory = default_identity_dir(config_path)
+    if not _confirm_creation(challenge, directory):
+        raise SignerError("identity creation was canceled")
+    host = challenge.origin.split("://", 1)[-1].split("/", 1)[0]
+    label = _prompt_text(
+        "Name this local identity. The name stays on this device unless the website "
+        "later learns it through an invitation.",
+        f"Identity for {host}",
+    )
+    if not label:
+        raise SignerError("identity creation was canceled")
+    return generate_local_identity(
+        challenge, label=label, config_path=config_path, identity_dir=directory
+    )
 
 
 def confirmation_text(challenge: Challenge, identity: Identity) -> str:
@@ -757,6 +847,11 @@ def _main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="do not discover usable keypairs under ~/.ssh",
     )
+    parser.add_argument(
+        "--no-create",
+        action="store_true",
+        help="do not offer local identity creation when no SSH key is available",
+    )
     parser.add_argument("--no-confirm", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--print", dest="print_proof", action="store_true")
     parser.add_argument("--install-handler", action="store_true")
@@ -843,7 +938,17 @@ def _main(argv: list[str] | None = None) -> int:
             identities = [i for i in identities if i.id == args.identity]
             if not identities:
                 raise SignerError(f"unknown or disallowed identity: {args.identity}")
-        identity = choose_identity(identities, challenge)
+        identity = choose_identity(
+            identities,
+            challenge,
+            create_identity=(
+                None
+                if args.no_create
+                else lambda: create_identity_interactive(
+                    challenge, config_path=args.config
+                )
+            ),
+        )
         interactive = interactive_sign_response(challenge, identity)
         if interactive is not None:
             _proof, encoded = interactive
